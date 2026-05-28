@@ -1,0 +1,46 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  shellcheck:
+    name: shellcheck verify.sh
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          severity: warning
+          # SC2086 (unquoted variables) intentionally allowed where the values
+          # are integer counters and hex strings — safe shell substitution.
+          ignore_codes: SC2086
+
+  smoke:
+    name: smoke test (--help / version probe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq python3
+      - name: verify.sh refuses an empty directory
+        run: |
+          mkdir -p /tmp/empty
+          cd /tmp/empty
+          set +e
+          bash "${GITHUB_WORKSPACE}/verify.sh" 2>&1
+          code=$?
+          set -e
+          # No chain_signatures.json present → script exits non-zero with a
+          # readable error. Confirms the script doesn't silently pass on an
+          # absent bundle.
+          if [ "$code" -eq 0 ]; then
+            echo "FAIL: verify.sh returned 0 on an empty directory"
+            exit 1
+          fi
+          echo "PASS: verify.sh refused empty directory (exit $code)"
