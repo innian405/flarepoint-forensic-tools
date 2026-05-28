@@ -74,6 +74,85 @@ PASS=0
 EXPIRED_OK=0
 FAIL=0
 
+# Layer 0 — outer bundle signature (optional, present only if a sidecar
+# was placed in the parent dir). The server's HTTP response includes
+# X-Flarepoint-Bundle-* headers; the frontend turns these into a small
+# JSON sidecar named <bundle>.zip.sig that the buyer downloads alongside
+# the ZIP. If that sidecar is placed in the dir ABOVE the extracted
+# bundle (the typical pattern: bundle.zip and bundle.zip.sig in the same
+# folder, extracted to ./bundle/), this script can verify it.
+#
+# Without the sidecar: skip (the inner Layer 1 chain signatures still
+# prove integrity of each captured response). With the sidecar: prove
+# the entire ZIP file hasn't been altered after Flarepoint sealed it.
+OUTER_SIG_FILE=""
+# Search both parent (typical 'unzip bundle.zip -d dir/') and current
+# dir (buyer ran 'unzip bundle.zip' from same folder as the ZIP, so the
+# extracted files share the dir with the ZIP + sidecar).
+for cand in ../*.zip.sig ../*.sig ./*.zip.sig ./*.sig ./_OUTER_SIGNATURE.json; do
+  if [ -f "$cand" ]; then OUTER_SIG_FILE="$cand"; break; fi
+done
+
+OUTER_ZIP=""
+for cand in ../*.zip ./*.zip; do
+  if [ -f "$cand" ]; then OUTER_ZIP="$cand"; break; fi
+done
+
+if [ -n "$OUTER_SIG_FILE" ] && [ -n "$OUTER_ZIP" ]; then
+  echo "Layer 0: outer bundle signature check..."
+  EXPECTED_HASH=$(jq -r '.zip_sha256 // .X_Flarepoint_Bundle_Hash // empty' "$OUTER_SIG_FILE" 2>/dev/null)
+  ACTUAL_HASH=$(shasum -a 256 "$OUTER_ZIP" 2>/dev/null | awk '{print $1}')
+  if [ -z "$ACTUAL_HASH" ]; then
+    ACTUAL_HASH=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$OUTER_ZIP" 2>/dev/null)
+  fi
+  if [ -z "$EXPECTED_HASH" ] || [ -z "$ACTUAL_HASH" ]; then
+    echo "  SKIP (could not extract expected hash or compute actual)"
+  elif [ "$EXPECTED_HASH" = "$ACTUAL_HASH" ]; then
+    SIG_HEX=$(jq -r '.signature // .X_Flarepoint_Bundle_Signature // empty' "$OUTER_SIG_FILE" 2>/dev/null)
+    FP=$(jq -r '.fingerprint // .X_Flarepoint_Bundle_Fingerprint // empty' "$OUTER_SIG_FILE" 2>/dev/null)
+    PEM=$(jq -r ".[\"$FP\"]" signing_keys.json 2>/dev/null)
+    if [ -n "$SIG_HEX" ] && [ -n "$PEM" ] && [ "$PEM" != "null" ]; then
+      printf "%s" "$PEM" > .tmp.outer.pem
+      printf "%s" "$EXPECTED_HASH" > .tmp.outer.msg
+      SIG="$SIG_HEX" python3 -c 'import os, sys; sys.stdout.buffer.write(bytes.fromhex(os.environ["SIG"]))' > .tmp.outer.sig
+      if [ "$ED25519_BACKEND" = "python" ]; then
+        OUTER_OK=$(python3 -c '
+import sys
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from cryptography.exceptions import InvalidSignature
+pk = load_pem_public_key(open(sys.argv[1], "rb").read())
+msg = open(sys.argv[2], "rb").read()
+sig = open(sys.argv[3], "rb").read()
+try:
+    pk.verify(sig, msg); print("OK")
+except InvalidSignature:
+    print("FAIL")
+' .tmp.outer.pem .tmp.outer.msg .tmp.outer.sig 2>/dev/null)
+        if [ "$OUTER_OK" = "OK" ]; then
+          echo "  PASS (ZIP unaltered since Flarepoint sealed at $(jq -r '.signed_at // .X_Flarepoint_Bundle_Signed_At // "unknown"' "$OUTER_SIG_FILE"))"
+        else
+          echo "  FAIL (outer signature does not verify against signing_keys.json)" >&2
+          FAIL=$((FAIL + 1))
+        fi
+      else
+        if openssl pkeyutl -verify -pubin -inkey .tmp.outer.pem -rawin -in .tmp.outer.msg -sigfile .tmp.outer.sig >/dev/null 2>&1; then
+          echo "  PASS (ZIP unaltered since Flarepoint sealed at $(jq -r '.signed_at // .X_Flarepoint_Bundle_Signed_At // "unknown"' "$OUTER_SIG_FILE"))"
+        else
+          echo "  FAIL (outer signature does not verify against signing_keys.json)" >&2
+          FAIL=$((FAIL + 1))
+        fi
+      fi
+      rm -f .tmp.outer.pem .tmp.outer.msg .tmp.outer.sig
+    else
+      echo "  SKIP (sidecar missing signature or fingerprint, or fingerprint not in signing_keys.json)"
+    fi
+  else
+    echo "  FAIL (sidecar's zip_sha256=$EXPECTED_HASH does not match actual=$ACTUAL_HASH — ZIP altered after delivery)" >&2
+    FAIL=$((FAIL + 1))
+  fi
+  echo ""
+fi
+
 COUNT=$(jq 'length' chain_signatures.json)
 echo "Verifying $COUNT source-chain envelopes..."
 
