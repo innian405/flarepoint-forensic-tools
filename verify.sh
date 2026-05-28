@@ -84,7 +84,7 @@ for i in $(seq 0 $((COUNT - 1))); do
   FP=$(jq -r ".[$i].signer_public_key_fingerprint" chain_signatures.json)
   ROOT=$(jq -r ".[$i].merkle_root" chain_signatures.json)
   PATH_J=$(jq -c ".[$i].merkle_path" chain_signatures.json)
-  PROOF_FILE=$(jq -r ".[$i].tsa_proofs[] | select(.tsa_url|contains(\\"freetsa\\")) | .proof_file" chain_signatures.json | head -n 1)
+  PROOF_FILE=$(jq -r ".[$i].tsa_proofs[] | select(.tsa_url|contains(\"freetsa\")) | .proof_file" chain_signatures.json | head -n 1)
 
   if [ "$HASH" = "null" ] || [ "$SIG" = "null" ] || [ "$FP" = "null" ]; then
     echo "[$CHAIN_ID] SKIPPED (not yet sealed)"
@@ -92,7 +92,7 @@ for i in $(seq 0 $((COUNT - 1))); do
   fi
 
   # Layer 1: Ed25519 signature on UTF-8 hex of response_hash
-  PEM=$(jq -r ".[\\"$FP\\"]" signing_keys.json)
+  PEM=$(jq -r ".[\"$FP\"]" signing_keys.json)
   if [ "$PEM" = "null" ]; then
     echo "[$CHAIN_ID] FAIL (fingerprint $FP not in signing_keys.json)"
     FAIL=$((FAIL + 1)); continue
@@ -169,7 +169,7 @@ print(cur.hex() == target)
   #                   verdict.
   TSA_VERDICT="skipped"
   if [ "$PROOF_FILE" != "null" ] && [ -f "$PROOF_FILE" ] && [ "$HAS_OPENSSL_TS" = "1" ]; then
-    TSA_OUT=$(openssl ts -verify -digest "$ROOT" -in "$PROOF_FILE" \\
+    TSA_OUT=$(openssl ts -verify -digest "$ROOT" -in "$PROOF_FILE" \
         -CAfile cacerts/freetsa-ca.pem -untrusted cacerts/freetsa-tsa.crt 2>&1)
     TSA_EXIT=$?
     if [ "$TSA_EXIT" -eq 0 ]; then
